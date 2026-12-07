@@ -24,6 +24,8 @@ import org.junit.Test;
 
 import org.apache.catalina.Context;
 import org.apache.catalina.startup.Tomcat;
+import org.apache.coyote.http2.HpackDecoder.HeaderEmitter;
+import org.apache.tomcat.util.http.MimeHeaders;
 
 public class TestHttp2UpgradeHandler extends Http2TestBase {
 
@@ -216,5 +218,50 @@ public class TestHttp2UpgradeHandler extends Http2TestBase {
             headersPayload.clear();
             dataFramePayload.clear();
         }
+    }
+
+
+    @Test
+    public void testReplaceStreamClearsHeaderEmitter() throws Exception {
+        Http2UpgradeHandler handler = new Http2UpgradeHandler(new Http2Protocol(), null, null);
+        HpackDecoder decoder = handler.getHpackDecoder();
+
+        // Start a header block for stream 3 (as the parser would)
+        HeaderEmitter emitter = handler.headersStart(3, false);
+        Assert.assertTrue(emitter instanceof Stream);
+        Stream stream = (Stream) emitter;
+        decoder.setHeaderEmitter(stream);
+
+        // Stream is reset/closed and replaced with a RecycledStream
+        stream.recycle();
+
+        // The decoder must no longer reference the replaced stream
+        Assert.assertSame(Http2UpgradeHandler.HEADER_SINK, decoder.getHeaderEmitter());
+
+        // Any further headers decoded must not be delivered to the replaced stream
+        MimeHeaders headers = new MimeHeaders();
+        headers.addValue("x-test").setString("value");
+        ByteBuffer buffer = ByteBuffer.allocate(128);
+        new HpackEncoder().encode(headers, buffer);
+        buffer.flip();
+        decoder.decode(buffer);
+        Assert.assertNull(stream.getCoyoteRequest().getMimeHeaders().getHeader("x-test"));
+    }
+
+
+    @Test
+    public void testReplaceStreamRetainsOtherHeaderEmitter() throws Exception {
+        Http2UpgradeHandler handler = new Http2UpgradeHandler(new Http2Protocol(), null, null);
+        HpackDecoder decoder = handler.getHpackDecoder();
+
+        Stream stream3 = (Stream) handler.headersStart(3, true);
+        Stream stream5 = (Stream) handler.headersStart(5, false);
+        // Decoder has moved on to the headers for stream 5
+        decoder.setHeaderEmitter(stream5);
+
+        // Replacing stream 3 must not affect the header emitter for stream 5
+        stream3.recycle();
+
+        Assert.assertSame(stream5, decoder.getHeaderEmitter());
     }
 }
